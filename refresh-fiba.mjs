@@ -140,8 +140,13 @@ async function main() {
     for (const o of objects(s, 'playerId')) if ('totalPoints' in o && o.teamId === info.teamId) stats.set(o.playerId, o);
     const listed = new Map();
     for (const o of objects(s, 'playerId')) if ('positionCode' in o) listed.set(o.playerId, o);
-    const country = [...roster.values()].map(r => r.clubCountryFIBACode || r.countryFIBACode).find(Boolean) || null;
-    return { slug, name: info.officialName, roster, stats, listed, country };
+    // Some team pages hide the roster ("haveRoster":false, seen from Dec 2026): the players then come from the
+    // page's player list (number, position, citizenship, games) and the club's country from elsewhere (see below).
+    const hasRoster = roster.size > 0;
+    // club country: from the roster; else as FIBA tags the team's game videos, "<team name> (ESP)"
+    const tag = [...s.matchAll(/"([^"]+) \(([A-Z]{3})\)"/g)].find(m => m[1] === info.officialName)?.[2] || null;
+    const country = [...roster.values()].map(r => r.clubCountryFIBACode || r.countryFIBACode).find(Boolean) || tag;
+    return { slug, name: info.officialName, roster, stats, listed, country, hasRoster };
   });
 
   console.log('Reading standings…');
@@ -151,7 +156,7 @@ async function main() {
 
   const jobs = [];
   for (const t of teams) {
-    const ids = new Set([...t.roster.keys(), ...[...t.stats.values()].filter(s => s.totalGamesPlayed > 0).map(s => s.playerId)]);
+    const ids = new Set([...t.roster.keys(), ...(t.hasRoster ? [] : t.listed.keys()), ...[...t.stats.values()].filter(s => s.totalGamesPlayed > 0).map(s => s.playerId)]);
     for (const id of ids) jobs.push({ t, id });
   }
   console.log(`Reading ${jobs.length} player pages…`);
@@ -160,7 +165,7 @@ async function main() {
   const slugify = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   let missing = 0;
   const pages = await pool(jobs, async ({ t, id }) => {
-    const who = t.roster.get(id) || t.stats.get(id) || {};
+    const who = t.roster.get(id) || t.listed.get(id) || t.stats.get(id) || {};
     const path = `/en/events/${EVENT}/teams/${t.slug}/${id}-${slugify(`${who.firstName || ''} ${who.lastName || ''}`) || 'x'}`;
     for (let attempt = 1; attempt <= 4; attempt++) {
       try {
@@ -181,8 +186,9 @@ async function main() {
   jobs.forEach(({ t, id }, k) => {
     const r = t.roster.get(id), st = t.stats.get(id), l = t.listed.get(id) || {}, pp = pages[k];
     const gp = st?.totalGamesPlayed || 0;
-    if (!r && !gp) return;
-    const name = `${r?.firstName ?? st?.firstName ?? ''} ${r?.lastName ?? st?.lastName ?? ''}`.trim(), op = prev.get(t.name + '|' + name);
+    const onTeam = t.hasRoster ? !!r : !!t.listed.get(id);   // on the current roster (or, when it is hidden, in the page's player list)
+    if (!onTeam && !gp) return;
+    const name = `${r?.firstName ?? l.firstName ?? st?.firstName ?? ''} ${r?.lastName ?? l.lastName ?? st?.lastName ?? ''}`.trim(), op = prev.get(t.name + '|' + name);
     const pos = r?.position || POS_CODE[l.positionCode] || op?.pos || '';
     const dob = pp.birthDate || r?.dateOfBirth || l.dateOfBirth || op?.dob || '';
     const cit = pp.nationalities?.length ? pp.nationalities : op?.c?.length ? op.c : [r?.nationality || l.nationality].filter(Boolean);
@@ -190,8 +196,8 @@ async function main() {
     players.push({
       t: teams.indexOf(t),
       n: name,
-      gone: !r,
-      no: Number(r?.uniformNumber ?? st?.uniformNumber) || null,
+      gone: !onTeam,
+      no: Number(r?.uniformNumber ?? l.uniformNumber ?? st?.uniformNumber) || null,
       p: POS_GROUP[pos] || 'U',
       pos,
       dob,
@@ -213,7 +219,7 @@ async function main() {
     teams: teams.map(t => t.name),
     asof,
     players,
-    tc: teams.map(t => t.country),
+    tc: teams.map(t => t.country || old.tc?.[oldIdx.get(t.name)] || null),   // keep the last known country when FIBA gives none
     cn: old.cn || {},
     city: teams.map(t => oldCity.get(t.name) ?? null),
     stage: teams.map(t => Math.max(stageById?.get(teamInfo.get(t.slug).teamId) || 1, old.stage?.[oldIdx.get(t.name)] || 0)),
@@ -243,6 +249,8 @@ async function main() {
   const sc = [1, 2, 3].map(k => data.stage.filter(x => x === k).length);
   console.log(`Stages: ${sc[0]} qualifiers only, ${sc[1]} main stage only, ${sc[2]} play-offs (${data.po ? 'play-offs started' : 'play-offs not started yet'}).`);
   console.log(`\nWrote ${OUT}: ${data.teams.length} teams, ${players.length} players (${played} have played), as of ${asof}.`);
+  const noTc = data.teams.filter((t, i) => !data.tc[i]);
+  if (noTc.length) console.log(`No country for: ${noTc.join(', ')}. Add their 3-letter code in "tc" in ${OUT}.`);
   const noCity = teams.filter((t, i) => !data.city[i]).map(t => t.name);
   if (noCity.length) console.log(`No city yet for: ${noCity.join(', ')}. Add [city, lat, lon] for them in "city" in ${OUT}; they are left off the map until then.`);
   const newCodes = [...new Set(players.flatMap(p => p.c))].filter(c => !data.cn[c]);
