@@ -52,3 +52,7 @@ To try it on two teams first:
 
 If FIBA changes its site structure, the script stops with an error instead of
 overwriting `data.json` with empty data.
+
+## Copyright
+
+© 2026 S Boue Digital Science. All rights reserved. This repository is published for viewing only: no licence is granted to copy, modify, reuse or republish its code, design or texts, in whole or in part, without written permission. The data shown come from the sources listed in the dashboard's footer and remain theirs.
